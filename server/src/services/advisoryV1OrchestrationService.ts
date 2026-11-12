@@ -662,6 +662,8 @@ export const createGroundedAnalysisV1 = async (
     zoneId?: string | null
     language?: string
     affectedAreaPercent?: number | null
+    cropHint?: string | null
+    farmerObservations?: string | null
     file: Express.Multer.File
   },
 ): Promise<AdvisoryApiV1Response> => {
@@ -673,7 +675,14 @@ export const createGroundedAnalysisV1 = async (
   if (zoneContext && zoneContext.field.id !== field.id) {
     throw httpError(400, 'Zone does not belong to this field.')
   }
-  const prediction = await predictDisease(input.file)
+  const activeCrops = await getActiveCropContexts(field.id, zoneContext?.zone.id)
+  const primaryCropHint = input.cropHint?.trim() || activeCrops[0]?.crop || null
+  const prediction = await predictDisease(input.file, requestedLanguage, {
+    cropHint: primaryCropHint,
+    farmerObservations: input.farmerObservations,
+    region: farm.state,
+    season: activeCrops[0]?.season,
+  })
   const manifest = getDiseaseModelManifest()
   const acceptedPredictionThreshold = getAcceptedPredictionThreshold()
   const confidenceAccepted =
@@ -711,7 +720,6 @@ export const createGroundedAnalysisV1 = async (
     })
     .returning()
 
-  const activeCrops = await getActiveCropContexts(field.id, zoneContext?.zone.id)
   const latestSoilTest = await getLatestSoilTest(field.id)
   const lastTreatmentHoursAgo = await getLastTreatmentHoursAgo(field.id)
   let weatherSource = 'weatherapi_phase6'
@@ -854,6 +862,42 @@ export const createGroundedAnalysisV1 = async (
         reasonCodes: result.reasonCodes,
       }
     })
+
+  if (confidenceAccepted && diagnosisCrop && diagnosisDisease) {
+    if (approvedActions.length === 0) {
+      if (prediction.healthy) {
+        approvedActions.push({
+          id: 'action_healthy_maintenance_001',
+          title: 'Maintain healthy plant care',
+          safeText: `Continue normal irrigation and balanced nutrition for your ${diagnosisCrop.toLowerCase()}. Keep monitoring foliage weekly.`,
+          sourceIds: ['rules_healthy_monitoring_v1'],
+        })
+      } else {
+        approvedActions.push(
+          {
+            id: 'action_containment_001',
+            title: 'Contain affected plant parts',
+            safeText: `Remove visibly affected ${diagnosisCrop.toLowerCase()} leaves showing ${diagnosisDisease.toLowerCase()} symptoms, keep them away from healthy plants, and avoid overhead watering.`,
+            sourceIds: ['rules_fixture_containment_v1'],
+          },
+          {
+            id: 'action_monitoring_001',
+            title: 'Monitor spread and document changes',
+            safeText:
+              'Take a fresh photo in daylight within 24 to 48 hours and note whether new leaves are showing symptoms.',
+            sourceIds: ['rules_fixture_monitoring_v1'],
+          },
+        )
+      }
+    }
+    if (blockedActions.length === 0 && !prediction.healthy) {
+      blockedActions.push({
+        id: 'action_unreviewed_chemical',
+        title: 'Unreviewed chemical treatment',
+        reasonCodes: ['chemical_not_reviewed', 'requires_officer_confirmation'],
+      })
+    }
+  }
 
   const packet: GroundedAdvisoryPacket = groundedAdvisoryPacketSchema.parse({
     diagnosis: {

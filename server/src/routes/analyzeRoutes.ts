@@ -29,7 +29,21 @@ analyzeRoutes.post(
     const region = typeof req.body.region === 'string' ? req.body.region : 'India'
     const season = typeof req.body.season === 'string' ? req.body.season : 'Kharif'
     const language = typeof req.body.language === 'string' ? req.body.language : 'en'
-    const prediction = await predictDisease(req.file)
+    const cropHint =
+      typeof req.body.cropHint === 'string'
+        ? req.body.cropHint
+        : typeof req.body.crop === 'string'
+          ? req.body.crop
+          : null
+    const farmerObservations =
+      typeof req.body.farmerObservations === 'string' ? req.body.farmerObservations : null
+
+    const prediction = await predictDisease(req.file, language, {
+      cropHint,
+      farmerObservations,
+      region,
+      season,
+    })
     const acceptedPredictionThreshold = getAcceptedPredictionThreshold()
 
     if (prediction.confidence < acceptedPredictionThreshold) {
@@ -40,33 +54,42 @@ analyzeRoutes.post(
         confidence: Math.round(prediction.confidence * 1000) / 10,
         is_healthy: false,
         severity: 'low',
-        advisory_short: 'Image not clear enough. Please upload a clear, well-lit photo of the affected leaf.',
+        advisory_short:
+          prediction.advisoryShort ||
+          'Image not clear enough. Please upload a clear, well-lit photo of the affected leaf.',
         advisory_detail:
+          prediction.advisoryDetail ||
           'DISEASE_SUMMARY:\nThe AI could not confidently identify a disease from this image.\n\nSEVERITY:\nLow\n\nIMMEDIATE_ACTION_48H:\n- Take a new photo in good daylight\n- Ensure the diseased leaf fills the frame\n- Avoid shadows or blurry shots\n\nCALL_OFFICER_IF:\nIf the plant is visibly dying, contact your agricultural officer immediately.',
       })
       return
     }
 
-    const advisoryShort = await getAdvisory({
-      disease: prediction.disease,
-      confidence: prediction.confidence,
-      crop: prediction.crop,
-      region,
-      season,
-      language,
-      mode: 'short',
-    })
-    const advisoryDetail = await getAdvisory({
-      disease: prediction.disease,
-      confidence: prediction.confidence,
-      crop: prediction.crop,
-      region,
-      season,
-      language,
-      mode: 'detailed',
-    })
+    const advisoryShort =
+      prediction.advisoryShort ||
+      (await getAdvisory({
+        disease: prediction.disease,
+        confidence: prediction.confidence,
+        crop: prediction.crop,
+        region,
+        season,
+        language,
+        mode: 'short',
+      }))
+    const advisoryDetail =
+      prediction.advisoryDetail ||
+      (await getAdvisory({
+        disease: prediction.disease,
+        confidence: prediction.confidence,
+        crop: prediction.crop,
+        region,
+        season,
+        language,
+        mode: 'detailed',
+      }))
 
-    const severity = prediction.healthy ? 'low' : extractSeverity(advisoryDetail)
+    const severity = prediction.healthy
+      ? 'low'
+      : prediction.severity || extractSeverity(advisoryDetail)
 
     // Save to history if authenticated (non-blocking)
     const { userId } = getAuth(req)

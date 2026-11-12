@@ -214,7 +214,7 @@ class OpenAiStructuredExplanationProvider implements AiExplanationProvider {
   async generateExplanation(packet: GroundedAdvisoryPacket) {
     const startedAt = Date.now()
     const client = this.getClient()
-    const model = (process.env.OPENAI_MODEL || env.openaiModel || '').trim()
+    const model = (process.env.OPENAI_MODEL || env.openaiModel || 'gpt-4o-mini').trim()
 
     if (!client || !model) {
       const explanation = buildFallbackExplanation(packet, 'fallback')
@@ -235,101 +235,137 @@ class OpenAiStructuredExplanationProvider implements AiExplanationProvider {
     }
 
     try {
-      const response = await client.responses.create(
-        {
-          model,
-          input: [
+      let payloadText = ''
+      let inputTokens: number | null = null
+      let outputTokens: number | null = null
+      let totalTokens: number | null = null
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      if (typeof (client as any).responses?.create === 'function') {
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const response = await (client as any).responses.create(
             {
-              role: 'system',
-              content: [{ type: 'input_text', text: buildPrompt(packet) }],
-            },
-            {
-              role: 'user',
-              content: [
+              model,
+              input: [
                 {
-                  type: 'input_text',
-                  text: JSON.stringify(packet),
+                  role: 'system',
+                  content: [{ type: 'input_text', text: buildPrompt(packet) }],
+                },
+                {
+                  role: 'user',
+                  content: [
+                    {
+                      type: 'input_text',
+                      text: JSON.stringify(packet),
+                    },
+                  ],
                 },
               ],
-            },
-          ],
-          text: {
-            format: {
-              type: 'json_schema',
-              name: 'grounded_advisory_explanation',
-              strict: true,
-              schema: {
-                type: 'object',
-                additionalProperties: false,
-                required: [
-                  'summary',
-                  'urgency',
-                  'actionExplanations',
-                  'avoidedActionExplanations',
-                  'questions',
-                  'uncertaintyNotice',
-                  'escalationNotice',
-                ],
-                properties: {
-                  summary: { type: 'string' },
-                  urgency: {
-                    type: 'string',
-                    enum: ['routine', 'soon', 'urgent', 'officer_review'],
-                  },
-                  actionExplanations: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      additionalProperties: false,
-                      required: ['actionId', 'explanation'],
-                      properties: {
-                        actionId: { type: 'string' },
-                        explanation: { type: 'string' },
+              text: {
+                format: {
+                  type: 'json_schema',
+                  name: 'grounded_advisory_explanation',
+                  strict: true,
+                  schema: {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: [
+                      'summary',
+                      'urgency',
+                      'actionExplanations',
+                      'avoidedActionExplanations',
+                      'questions',
+                      'uncertaintyNotice',
+                      'escalationNotice',
+                    ],
+                    properties: {
+                      summary: { type: 'string' },
+                      urgency: {
+                        type: 'string',
+                        enum: ['routine', 'soon', 'urgent', 'officer_review'],
                       },
+                      actionExplanations: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          additionalProperties: false,
+                          required: ['actionId', 'explanation'],
+                          properties: {
+                            actionId: { type: 'string' },
+                            explanation: { type: 'string' },
+                          },
+                        },
+                      },
+                      avoidedActionExplanations: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          additionalProperties: false,
+                          required: ['actionId', 'explanation'],
+                          properties: {
+                            actionId: { type: 'string' },
+                            explanation: { type: 'string' },
+                          },
+                        },
+                      },
+                      questions: {
+                        type: 'array',
+                        items: { type: 'string' },
+                      },
+                      uncertaintyNotice: { type: 'string' },
+                      escalationNotice: { type: ['string', 'null'] },
                     },
                   },
-                  avoidedActionExplanations: {
-                    type: 'array',
-                    items: {
-                      type: 'object',
-                      additionalProperties: false,
-                      required: ['actionId', 'explanation'],
-                      properties: {
-                        actionId: { type: 'string' },
-                        explanation: { type: 'string' },
-                      },
-                    },
-                  },
-                  questions: {
-                    type: 'array',
-                    items: { type: 'string' },
-                  },
-                  uncertaintyNotice: { type: 'string' },
-                  escalationNotice: { type: ['string', 'null'] },
                 },
               },
             },
-          },
-        },
-        {
-          signal: AbortSignal.timeout(env.openaiTimeoutMs),
-        },
-      )
+            {
+              signal: AbortSignal.timeout(env.openaiTimeoutMs || 15000),
+            },
+          )
 
-      const payloadText = extractResponseText(response)
+          payloadText = extractResponseText(response)
+          inputTokens = response.usage?.input_tokens ?? null
+          outputTokens = response.usage?.output_tokens ?? null
+          totalTokens = response.usage?.total_tokens ?? null
+        } catch {
+          // Fall through to chat.completions
+        }
+      }
+
+      if (!payloadText) {
+        const completion = await client.chat.completions.create(
+          {
+            model,
+            messages: [
+              { role: 'system', content: buildPrompt(packet) },
+              { role: 'user', content: JSON.stringify(packet) },
+            ],
+            response_format: { type: 'json_object' },
+            temperature: 0.2,
+          },
+          { signal: AbortSignal.timeout(env.openaiTimeoutMs || 15000) },
+        )
+        payloadText = completion.choices?.[0]?.message?.content || ''
+        inputTokens = completion.usage?.prompt_tokens ?? null
+        outputTokens = completion.usage?.completion_tokens ?? null
+        totalTokens = completion.usage?.total_tokens ?? null
+      }
+
       const parsed = advisoryExplanationSchema.parse(JSON.parse(payloadText))
       const explanation = postValidateExplanation(packet, parsed)
       const meta: ExplanationGenerationMeta = {
         provider: OPENAI_PROVIDER,
-        model: env.openaiModel,
+        model,
         promptVersion: ADVISORY_PROMPT_VERSION,
         schemaVersion: ADVISORY_SCHEMA_VERSION,
         latencyMs: Date.now() - startedAt,
         outcome: 'success',
         tokenUsage: {
-          inputTokens: response.usage?.input_tokens ?? null,
-          outputTokens: response.usage?.output_tokens ?? null,
-          totalTokens: response.usage?.total_tokens ?? null,
+          inputTokens,
+          outputTokens,
+          totalTokens,
         },
       }
 
@@ -351,7 +387,7 @@ class OpenAiStructuredExplanationProvider implements AiExplanationProvider {
       const explanation = buildFallbackExplanation(packet, outcome)
       const meta: ExplanationGenerationMeta = {
         provider: OPENAI_PROVIDER,
-        model: env.openaiModel,
+        model,
         promptVersion: ADVISORY_PROMPT_VERSION,
         schemaVersion: ADVISORY_SCHEMA_VERSION,
         latencyMs,
@@ -368,13 +404,247 @@ class OpenAiStructuredExplanationProvider implements AiExplanationProvider {
   }
 }
 
+class GeminiStructuredExplanationProvider implements AiExplanationProvider {
+  async generateExplanation(packet: GroundedAdvisoryPacket): Promise<ExplanationGenerationResult> {
+    const startedAt = Date.now()
+    const apiKey = (process.env.GEMINI_API_KEY || env.geminiApiKey || '').trim()
+    const model = (process.env.GEMINI_MODEL || env.geminiModel || 'gemini-3.5-flash-lite').trim()
+
+    if (!apiKey) {
+      const explanation = buildFallbackExplanation(packet, 'fallback')
+      const meta: ExplanationGenerationMeta = {
+        provider: 'gemini',
+        model: 'none',
+        promptVersion: ADVISORY_PROMPT_VERSION,
+        schemaVersion: ADVISORY_SCHEMA_VERSION,
+        latencyMs: Date.now() - startedAt,
+        outcome: 'fallback',
+        tokenUsage: { inputTokens: null, outputTokens: null, totalTokens: null },
+      }
+      return { explanation, meta }
+    }
+
+    const candidateModels = Array.from(
+      new Set(
+        [
+          (process.env.GEMINI_MODEL || env.geminiModel || 'gemini-3.5-flash-lite').trim(),
+          'gemini-3.5-flash',
+          'gemini-3.5-flash-lite',
+        ].filter(Boolean),
+      ),
+    )
+
+    try {
+      const languageName = safeLanguageName(packet.requestedLanguage)
+      const approvedIds = packet.approvedActions.map((a) => a.id)
+      const blockedIds = packet.blockedActions.map((a) => a.id)
+
+      const prompt = `You are KrishiMitra explanation layer.
+Explain only backend-approved facts for Indian farmers. Write farmer-facing text in ${languageName}.
+Do not invent pesticide names, dosage, dilution, spray intervals, waiting periods, government eligibility, market prices, weather, or new actions.
+Never override blocked actions.
+If evidence is uncertain, say so clearly and ask for missing information.
+
+Verified field packet:
+${JSON.stringify(packet, null, 2)}
+
+You MUST output a valid JSON object matching this schema:
+{
+  "summary": "Clear summary of diagnosis and state",
+  "urgency": "routine" | "soon" | "urgent" | "officer_review",
+  "actionExplanations": [
+    ${packet.approvedActions.map((a) => `{"actionId": "${a.id}", "explanation": "Farmer-friendly explanation of why and how to execute this approved action"}`).join(',\n    ')}
+  ],
+  "avoidedActionExplanations": [
+    ${packet.blockedActions.map((a) => `{"actionId": "${a.id}", "explanation": "Farmer-friendly explanation of why this action is blocked"}`).join(',\n    ')}
+  ],
+  "questions": ["Missing details needed from farmer"],
+  "uncertaintyNotice": "Explanation of certainty and cautions",
+  "escalationNotice": "When to contact Krishi Bhavan / agricultural officer, or null"
+}
+
+CRITICAL RULES:
+- Every object in "actionExplanations" MUST have an "actionId" from: ${JSON.stringify(approvedIds)}
+- Every object in "avoidedActionExplanations" MUST have an "actionId" from: ${JSON.stringify(blockedIds)}
+- Return ONLY the JSON object.`
+
+      let chosenModel = candidateModels[0]
+      let resData: any = null
+      let lastErr: Error | null = null
+
+      for (const model of candidateModels) {
+        try {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`
+          const response = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }] }],
+              generationConfig: {
+                responseMimeType: 'application/json',
+              },
+            }),
+            signal: AbortSignal.timeout(env.geminiTimeoutMs || 20000),
+          })
+
+          if (!response.ok) {
+            throw new Error(`Gemini API HTTP ${response.status} (${model}): ${await response.text()}`)
+          }
+
+          resData = (await response.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>
+            usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number }
+          }
+          chosenModel = model
+          break
+        } catch (fetchErr) {
+          lastErr = fetchErr instanceof Error ? fetchErr : new Error(String(fetchErr))
+          console.warn(`[GeminiExplanation] Model ${model} failed, trying fallback:`, lastErr.message)
+        }
+      }
+
+      if (!resData) {
+        throw lastErr || new Error('All Gemini explanation models failed')
+      }
+
+      const text = resData.candidates?.[0]?.content?.parts?.[0]?.text
+      if (!text) throw new Error('Gemini API returned an empty response.')
+
+      const cleanJson = text.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim()
+      const candidate = advisoryExplanationSchema.parse(JSON.parse(cleanJson))
+
+      const allowedApprovedSet = new Set(approvedIds)
+      const actionMap = new Map(
+        candidate.actionExplanations
+          .filter((a) => allowedApprovedSet.has(a.actionId))
+          .map((a) => [a.actionId, a.explanation]),
+      )
+      for (const action of packet.approvedActions) {
+        if (!actionMap.has(action.id)) {
+          actionMap.set(action.id, action.safeText)
+        }
+      }
+      candidate.actionExplanations = [...actionMap.entries()].map(([actionId, explanation]) => ({
+        actionId,
+        explanation,
+      }))
+
+      const allowedBlockedSet = new Set(blockedIds)
+      const avoidedMap = new Map(
+        candidate.avoidedActionExplanations
+          .filter((a) => allowedBlockedSet.has(a.actionId))
+          .map((a) => [a.actionId, a.explanation]),
+      )
+      for (const action of packet.blockedActions) {
+        if (!avoidedMap.has(action.id)) {
+          avoidedMap.set(
+            action.id,
+            'This action is intentionally blocked until a reviewed rule or agricultural officer confirms it is safe.',
+          )
+        }
+      }
+      candidate.avoidedActionExplanations = [...avoidedMap.entries()].map(([actionId, explanation]) => ({
+        actionId,
+        explanation,
+      }))
+
+      const explanation = postValidateExplanation(packet, candidate)
+      const meta: ExplanationGenerationMeta = {
+        provider: 'gemini',
+        model: chosenModel,
+        promptVersion: ADVISORY_PROMPT_VERSION,
+        schemaVersion: ADVISORY_SCHEMA_VERSION,
+        latencyMs: Date.now() - startedAt,
+        outcome: 'success',
+        tokenUsage: {
+          inputTokens: resData.usageMetadata?.promptTokenCount ?? null,
+          outputTokens: resData.usageMetadata?.candidatesTokenCount ?? null,
+          totalTokens: resData.usageMetadata?.totalTokenCount ?? null,
+        },
+      }
+
+      return { explanation, meta }
+    } catch (error) {
+      console.warn(
+        '[advisory-provider] Gemini explanation failed, using fallback:',
+        error instanceof Error ? error.message : String(error),
+      )
+      const explanation = buildFallbackExplanation(packet, 'fallback')
+      const meta: ExplanationGenerationMeta = {
+        provider: 'gemini',
+        model,
+        promptVersion: ADVISORY_PROMPT_VERSION,
+        schemaVersion: ADVISORY_SCHEMA_VERSION,
+        latencyMs: Date.now() - startedAt,
+        outcome: 'fallback',
+        tokenUsage: { inputTokens: null, outputTokens: null, totalTokens: null },
+      }
+      return { explanation, meta }
+    }
+  }
+}
+
+class ChainedStructuredExplanationProvider implements AiExplanationProvider {
+  private geminiProvider = new GeminiStructuredExplanationProvider()
+  private openAiProvider = new OpenAiStructuredExplanationProvider()
+
+  async generateExplanation(packet: GroundedAdvisoryPacket): Promise<ExplanationGenerationResult> {
+    const hasGemini = Boolean((process.env.GEMINI_API_KEY || env.geminiApiKey || '').trim())
+    if (hasGemini) {
+      try {
+        const geminiResult = await this.geminiProvider.generateExplanation(packet)
+        if (geminiResult.meta.outcome === 'success') {
+          return geminiResult
+        }
+        console.warn(
+          `[advisory-provider] Gemini explanation failed (${geminiResult.meta.outcome}); falling back to OpenAI...`,
+        )
+      } catch (geminiErr) {
+        console.warn(
+          '[advisory-provider] Gemini explanation threw, falling back to OpenAI:',
+          geminiErr,
+        )
+      }
+    }
+
+    const hasOpenAi = Boolean((process.env.OPENAI_API_KEY || env.openaiApiKey || '').trim())
+    if (hasOpenAi) {
+      try {
+        const openAiResult = await this.openAiProvider.generateExplanation(packet)
+        if (openAiResult.meta.outcome === 'success') {
+          return openAiResult
+        }
+        console.warn(
+          `[advisory-provider] OpenAI explanation failed (${openAiResult.meta.outcome}); falling back to deterministic explanation.`,
+        )
+      } catch (openAiErr) {
+        console.warn(
+          '[advisory-provider] OpenAI explanation threw, falling back to deterministic explanation:',
+          openAiErr,
+        )
+      }
+    }
+
+    const startedAt = Date.now()
+    const explanation = buildFallbackExplanation(packet, 'fallback')
+    const meta: ExplanationGenerationMeta = {
+      provider: 'fallback',
+      model: 'none',
+      promptVersion: ADVISORY_PROMPT_VERSION,
+      schemaVersion: ADVISORY_SCHEMA_VERSION,
+      latencyMs: Date.now() - startedAt,
+      outcome: 'fallback',
+      tokenUsage: { inputTokens: null, outputTokens: null, totalTokens: null },
+    }
+    return { explanation, meta }
+  }
+}
+
 let providerSingleton: AiExplanationProvider | null = null
 
 export const getAiExplanationProvider = () => {
   if (providerSingleton) return providerSingleton
-
-  providerSingleton = new OpenAiStructuredExplanationProvider()
-
+  providerSingleton = new ChainedStructuredExplanationProvider()
   return providerSingleton
 }
 

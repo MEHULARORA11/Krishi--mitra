@@ -291,7 +291,10 @@ export const buildAdvisoryApiV1Response = async (
         ? 'fixture'
         : 'unavailable',
       rules: 'fixture',
-      llm: meta.provider === 'openai' && meta.outcome === 'success' ? 'live' : 'unavailable',
+      llm:
+        (meta.provider === 'openai' || meta.provider === 'gemini') && meta.outcome === 'success'
+          ? 'live'
+          : 'unavailable',
     },
   }
 

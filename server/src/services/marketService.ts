@@ -236,10 +236,6 @@ async function generateTradeoffExplanation(
     `The average across ${prices.length} markets is Rs. ${average}/quintal. ` +
     `Compare transport cost and timing before deciding where to sell.`
 
-  if (!env.geminiApiKey) {
-    return fallback
-  }
-
   const marketList = prices.slice(0, 8).map((price) => (
     `${price.mandi} (${price.district}): Rs. ${price.modalPrice}`
   )).join('\n')
@@ -248,18 +244,38 @@ async function generateTradeoffExplanation(
     `Price spread: Rs. ${difference}. Average: Rs. ${average}/quintal.\n` +
     `Write 3 concise sentences in ${language}. Mention transport cost and timing.`
 
-  try {
-    const genAI = new GoogleGenerativeAI(env.geminiApiKey)
-    const model = genAI.getGenerativeModel({
-      model: 'gemini-1.5-flash',
-      generationConfig: { temperature: 0.3, maxOutputTokens: 240 },
-    })
-    const result = await model.generateContent(prompt)
-    return result.response.text().trim()
-  } catch (error) {
-    console.error('[market] Gemini tradeoff error:', error)
-    return fallback
+  if (env.geminiApiKey) {
+    try {
+      const genAI = new GoogleGenerativeAI(env.geminiApiKey)
+      const model = genAI.getGenerativeModel({
+        model: env.geminiModel,
+        generationConfig: { temperature: 0.3, maxOutputTokens: 240 },
+      })
+      const result = await model.generateContent(prompt)
+      return result.response.text().trim()
+    } catch (error) {
+      console.warn('[market] Gemini tradeoff error, trying OpenAI fallback:', error)
+    }
   }
+
+  if (env.openaiApiKey) {
+    try {
+      const OpenAI = (await import('openai')).default
+      const client = new OpenAI({ apiKey: env.openaiApiKey })
+      const completion = await client.chat.completions.create({
+        model: env.openaiModel || 'gpt-4o-mini',
+        messages: [{ role: 'user', content: prompt }],
+        max_tokens: 240,
+        temperature: 0.3,
+      })
+      const text = completion.choices?.[0]?.message?.content?.trim()
+      if (text) return text
+    } catch (openAiErr) {
+      console.warn('[market] OpenAI tradeoff fallback error:', openAiErr)
+    }
+  }
+
+  return fallback
 }
 
 function persistPricesToDb(prices: MarketPrice[]) {

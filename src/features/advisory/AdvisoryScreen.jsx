@@ -881,15 +881,10 @@ export default function AdvisoryScreen() {
             setSelectedZoneId(created.zone?.id || '')
           }
         } catch {
-          setScanError(t('scannerSelectFieldFirst'))
-          return
+          // If demo workspace creation fails (e.g. unauthenticated), fallback gracefully
         } finally {
           setSettingUpWorkspace(false)
         }
-      }
-      if (!activeFieldId) {
-        setScanError(t('scannerSelectFieldFirst'))
-        return
       }
     }
 
@@ -897,25 +892,48 @@ export default function AdvisoryScreen() {
     setScanning(true)
     setQuestionnaireSaveState(hasFarmerContext ? 'saving' : '')
 
+    const observationLines = hasFarmerContext
+      ? [
+          questionnaire.affectedPart ? `Affected part: ${questionnaire.affectedPart}` : null,
+          questionnaire.symptomDuration ? `First noticed: ${questionnaire.symptomDuration}` : null,
+          questionnaire.spreadPattern ? `Spread pattern: ${questionnaire.spreadPattern}` : null,
+          questionnaire.symptomTags?.length ? `Visible signs: ${questionnaire.symptomTags.join(', ')}` : null,
+          questionnaire.recentConditions?.length ? `Recent context: ${questionnaire.recentConditions.join(', ')}` : null,
+          questionnaire.note?.trim() ? `Farmer note: ${questionnaire.note.trim()}` : null,
+        ].filter(Boolean)
+      : []
+    const farmerObservationsText = observationLines.length > 0 ? observationLines.join('\n') : undefined
+    const cropHint = selectedField?.activeCrops?.[0]?.crop || ''
+
     try {
-      const result = await advisoryClient.analyzeImageV1({
-        imageFile: pendingImageFile,
-        fieldId: activeFieldId,
-        zoneId: selectedZoneId || null,
-        language: currentLanguage,
-        affectedAreaPercent,
-      })
+      let result
+      if (activeFieldId) {
+        try {
+          result = await advisoryClient.analyzeImageV1({
+            imageFile: pendingImageFile,
+            fieldId: activeFieldId,
+            zoneId: selectedZoneId || null,
+            language: currentLanguage,
+            affectedAreaPercent,
+            cropHint,
+            farmerObservations: farmerObservationsText,
+          })
+        } catch (v1Error) {
+          console.warn('[scanner] analyzeImageV1 error, falling back to /analyze:', v1Error)
+          result = await advisoryClient.analyzeImage(pendingImageFile, currentLanguage, {
+            cropHint,
+            farmerObservations: farmerObservationsText,
+          })
+        }
+      } else {
+        result = await advisoryClient.analyzeImage(pendingImageFile, currentLanguage, {
+          cropHint,
+          farmerObservations: farmerObservationsText,
+        })
+      }
       setScanResult(result)
 
       if (result.analysisId && hasFarmerContext) {
-        const observationLines = [
-          `Affected part: ${questionnaire.affectedPart}`,
-          `First noticed: ${questionnaire.symptomDuration}`,
-          `Spread pattern: ${questionnaire.spreadPattern}`,
-          `Visible signs: ${questionnaire.symptomTags.join(', ') || 'not_reported'}`,
-          `Recent context: ${questionnaire.recentConditions.join(', ') || 'not_reported'}`,
-          questionnaire.note.trim() ? `Farmer note: ${questionnaire.note.trim()}` : null,
-        ].filter(Boolean)
 
         try {
           await advisoryClient.addObservation(result.analysisId, {
@@ -930,14 +948,25 @@ export default function AdvisoryScreen() {
       }
 
       if (voiceEnabled) {
-        const spokenText = result.diagnosis?.disease
-          ? t('spokenDiagnosis', {
-            disease: result.diagnosis.disease,
-            crop: result.diagnosis.crop,
-            confidence: Math.round((result.diagnosis.confidence ?? 0) * 100),
-            summary: result.explanation?.summary ?? '',
-          })
-          : t('spokenRetake')
+        const diagnosedDisease = result.diagnosis?.disease || result.disease
+        const diagnosedCrop = result.diagnosis?.crop || result.crop
+        const confidenceVal =
+          result.diagnosis?.confidence !== undefined
+            ? Math.round(result.diagnosis.confidence * 100)
+            : result.confidence !== undefined
+              ? Math.round(result.confidence > 1 ? result.confidence : result.confidence * 100)
+              : 0
+        const summaryText = result.explanation?.summary || result.advisory_short || ''
+
+        const spokenText =
+          diagnosedDisease && diagnosedDisease !== 'Unrecognised'
+            ? t('spokenDiagnosis', {
+                disease: diagnosedDisease,
+                crop: diagnosedCrop,
+                confidence: confidenceVal,
+                summary: summaryText,
+              })
+            : t('spokenRetake')
         speakResponse(spokenText)
       }
     } catch (error) {

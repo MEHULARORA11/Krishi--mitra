@@ -90,6 +90,8 @@ const createAnalysisSchema = z.object({
   zoneId: z.string().uuid().optional().nullable(),
   language: z.enum(['en', 'hi', 'ml']).optional(),
   affectedAreaPercent: z.coerce.number().min(0).max(100).optional().nullable(),
+  cropHint: z.string().optional().nullable(),
+  farmerObservations: z.string().optional().nullable(),
 })
 
 const advisoryActionStatusSchema = z.object({
@@ -207,6 +209,8 @@ advisoryV1Routes.post(
       zoneId: input.zoneId,
       language: input.language,
       affectedAreaPercent: input.affectedAreaPercent,
+      cropHint: input.cropHint,
+      farmerObservations: input.farmerObservations,
       file: req.file,
     })
     res.status(201).json(result)

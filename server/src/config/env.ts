@@ -18,6 +18,8 @@ export const env = {
   port: Number(process.env.PORT || process.env.API_PORT || 8000),
   allowedOrigins: parseOrigins(process.env.ALLOWED_ORIGINS),
   geminiApiKey: process.env.GEMINI_API_KEY || '',
+  geminiModel: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+  geminiTimeoutMs: Number(process.env.GEMINI_TIMEOUT_MS || 20000),
   openaiApiKey: process.env.OPENAI_API_KEY || '',
   openaiModel: process.env.OPENAI_MODEL || '',
   openaiTimeoutMs: Number(process.env.OPENAI_TIMEOUT_MS || 10000),

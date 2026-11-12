@@ -198,13 +198,11 @@ async function generateSchemeExplanation(
     .map((m) => `- ${m.scheme.title}: ${m.matchReasons.join(', ')}`)
     .join('\n')
 
-  if (!env.geminiApiKey) {
-    return (
-      `Based on your profile (${profile.state}, ${profile.crop || 'general'}), ` +
-      `${matches.length} schemes may be relevant. ` +
-      `Please check each scheme's official website for detailed eligibility criteria and application process.`
-    )
-  }
+  const defaultFallback = (
+    `Based on your profile (${profile.state}, ${profile.crop || 'general'}), ` +
+    `${matches.length} schemes may be relevant. ` +
+    `Please check each scheme's official website for detailed eligibility criteria and application process.`
+  )
 
   const prompt = `You are a helpful Indian agriculture advisor explaining government schemes to a farmer.
 
@@ -227,19 +225,36 @@ CRITICAL RULES:
 - Always direct to official website or local agriculture office for confirmation
 - Be warm and encouraging in tone`
 
-  try {
-    const genAI = new GoogleGenerativeAI(env.geminiApiKey)
-    const model = genAI.getGenerativeModel({
-      model: 'gemini-1.5-flash',
-      generationConfig: { temperature: 0.3, maxOutputTokens: 500 },
-    })
-    const result = await model.generateContent(prompt)
-    return result.response.text().trim()
-  } catch (err) {
-    console.error('[schemes] Gemini explanation error:', err)
-    return (
-      `Based on your profile, ${matches.length} government schemes may be relevant. ` +
-      `Please visit your nearest Krishi Bhavan or the scheme's official website to confirm eligibility.`
-    )
+  if (env.geminiApiKey) {
+    try {
+      const genAI = new GoogleGenerativeAI(env.geminiApiKey)
+      const model = genAI.getGenerativeModel({
+        model: env.geminiModel,
+        generationConfig: { temperature: 0.3, maxOutputTokens: 500 },
+      })
+      const result = await model.generateContent(prompt)
+      return result.response.text().trim()
+    } catch (err) {
+      console.warn('[schemes] Gemini explanation error, trying OpenAI fallback:', err)
+    }
   }
+
+  if (env.openaiApiKey) {
+    try {
+      const OpenAI = (await import('openai')).default
+      const client = new OpenAI({ apiKey: env.openaiApiKey })
+      const completion = await client.chat.completions.create({
+        model: env.openaiModel || 'gpt-4o-mini',
+        messages: [{ role: 'user', content: prompt }],
+        max_tokens: 500,
+        temperature: 0.3,
+      })
+      const text = completion.choices?.[0]?.message?.content?.trim()
+      if (text) return text
+    } catch (openAiErr) {
+      console.warn('[schemes] OpenAI explanation fallback error:', openAiErr)
+    }
+  }
+
+  return defaultFallback
 }
