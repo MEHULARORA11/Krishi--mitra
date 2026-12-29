@@ -1,0 +1,31 @@
+# Start or update:  docker compose up -d --build
+# Logs:             docker compose logs -f
+name: krishi-mitra
+services:
+  web:                               # frontend; the main Caddy sends visitors here
+    build:
+      context: .
+      target: web
+      args:                          # read from .env in this folder
+        VITE_CLERK_PUBLISHABLE_KEY: ${VITE_CLERK_PUBLISHABLE_KEY:?set it in .env}
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
+    container_name: krishi-mitra     # target for add-site.sh: krishi-mitra:3000
+    restart: unless-stopped
+    depends_on: [api]
+    networks: [web, default]
+
+  api:                               # backend; private, only "web" talks to it
+    build:
+      context: .
+      target: api
+    container_name: krishi-mitra-api
+    restart: unless-stopped
+    env_file: server/.env            # secrets are read at start, not stored in the image
+    environment:
+      PORT: "8000"
+      MODEL_PATH: server/model
+    networks: [default]
+
+networks:
+  web:
+    external: true

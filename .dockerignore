@@ -1,0 +1,11 @@
+# Secrets must never end up in an image
+**/.env
+**/.env.*
+
+.git
+.vite
+node_modules
+dist
+server/dist
+server/raw_model
+*.log
